@@ -2055,6 +2055,43 @@ button.skill-scope-chip,
   padding: 10px 14px;
   border-radius: 8px;
 }
+/* 目录列表上方：数量 + 排序切换（最近使用 / 名称 A→Z） */
+.lc-listbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: -6px;
+}
+.lc-count {
+  font-size: 12px;
+  color: var(--dim);
+}
+.lc-sort {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  flex: none;
+}
+.lc-sort button {
+  border: none;
+  background: var(--panel);
+  color: var(--dim);
+  padding: 5px 12px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.lc-sort button + button {
+  border-left: 1px solid var(--border);
+}
+.lc-sort button:hover {
+  color: var(--text);
+}
+.lc-sort button.active {
+  background: var(--panel-2);
+  color: var(--green);
+}
 .lc-list {
   list-style: none;
   margin: 0;

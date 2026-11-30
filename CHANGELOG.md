@@ -5,6 +5,14 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.12.14] - 2026-11-30
+
+### 新增
+- **启动器目录可按名称排序**：目录列表上方新增「最近使用 / 名称 A→Z」切换，目录多了也能按字母找。名称排序按文件夹名、不分大小写，数字按数值比（`Proj2` 排在 `Proj10` 前），同名文件夹再按完整路径分先后。选择存进 `ui-prefs.json`，重启后保持。列表上方同时显示目录总数。
+  - 关键改动：`src/LauncherView.tsx`、`src/prefs.ts`（新偏好键 `cd-launcher-sort`）、`src/App.css`（`.lc-listbar` / `.lc-sort`）。
+
+> 验证：`tsc --noEmit` 通过；新包真机：26 个目录切到「名称 A→Z」后按字母排列（claude_work 与 ClaudeDeck 相邻，GameLimiter 在 GameLimiter-pub 前），`ui-prefs.json` 写入 `cd-launcher-sort: name`，重启后仍是名称排序；深浅主题截图检查过。
+
 ## [0.12.13] - 2026-11-30
 
 ### 新增

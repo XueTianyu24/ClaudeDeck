@@ -19,6 +19,7 @@ export const PREF_KEYS = [
   "cd-update-proxy", // 更新代理
   "cd-groups-expanded", // 会话监控里展开的项目分组（JSON 数组）
   "cd-skill-view", // 技能视图 grid / list
+  "cd-launcher-sort", // 启动器目录排序 recent / name
   "cd-update-dismissed", // 「忽略此版本」记住的版本号
 ] as const;
 

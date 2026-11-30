@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import WarmupScheduler from "./WarmupScheduler";
+import { setPref } from "./prefs";
 
 // ClaudeDeck 自有配置：%APPDATA%\ClaudeDeck\launcher.json，独立存储。
 
@@ -37,6 +38,19 @@ function folderName(p: string): string {
   return parts[parts.length - 1] || p;
 }
 
+// 目录排序：recent = 最近打开在前（后端原顺序）；name = 按文件夹名字母顺序
+type SortMode = "recent" | "name";
+const SORT_KEY = "cd-launcher-sort";
+
+// 不分大小写、数字按数值比（Proj2 在 Proj10 前）；同名文件夹再按完整路径分先后
+function byFolderName(a: RecentDir, b: RecentDir): number {
+  const opt = { sensitivity: "base", numeric: true } as const;
+  return (
+    folderName(a.path).localeCompare(folderName(b.path), "en", opt) ||
+    a.path.localeCompare(b.path, "en", opt)
+  );
+}
+
 export default function LauncherView() {
   const [cfg, setCfg] = useState<LauncherConfig | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -44,6 +58,19 @@ export default function LauncherView() {
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [os, setOs] = useState<string>("");
+  const [sortMode, setSortMode] = useState<SortMode>(() => {
+    try {
+      return localStorage.getItem(SORT_KEY) === "name" ? "name" : "recent";
+    } catch {
+      return "recent";
+    }
+  });
+
+  // 只在用户点切换时写偏好（真相在后端 ui-prefs.json，见 prefs.ts）
+  function changeSort(m: SortMode) {
+    setSortMode(m);
+    setPref(SORT_KEY, m);
+  }
 
   useEffect(() => {
     invoke<string>("get_platform").then(setOs).catch(() => {});
@@ -150,6 +177,9 @@ export default function LauncherView() {
     );
   }
 
+  const dirs =
+    sortMode === "name" ? [...cfg.recent_dirs].sort(byFolderName) : cfg.recent_dirs;
+
   return (
     <div className="launcher">
       <div className="launcher-head">
@@ -171,8 +201,28 @@ export default function LauncherView() {
           <span>点右上角「添加目录」选一个项目文件夹开始</span>
         </div>
       ) : (
+        <>
+        <div className="lc-listbar">
+          <span className="lc-count">{dirs.length} 个目录</span>
+          <div className="lc-sort" role="group" aria-label="目录排序">
+            <button
+              className={sortMode === "recent" ? "active" : ""}
+              onClick={() => changeSort("recent")}
+              title="最近打开的排在前面"
+            >
+              最近使用
+            </button>
+            <button
+              className={sortMode === "name" ? "active" : ""}
+              onClick={() => changeSort("name")}
+              title="按文件夹名字母顺序（不分大小写）"
+            >
+              名称 A→Z
+            </button>
+          </div>
+        </div>
         <ul className="lc-list">
-          {cfg.recent_dirs.map((r) => (
+          {dirs.map((r) => (
             <li
               key={r.path}
               className={`lc-row ${selected === r.path ? "sel" : ""}`}
@@ -209,6 +259,7 @@ export default function LauncherView() {
             </li>
           ))}
         </ul>
+        </>
       )}
 
       <div className="lc-precmd">
