@@ -12,7 +12,7 @@
 - 🔔 **完成通知** ✅ — 长任务跑完或需要授权时，**桌面弹窗 + 声音**提醒（可设阈值，过滤短问答）。
 - 📱 **手机推送** ✅ — 应用内**一键安装** Claude Code hook，把「任务完成 / 等待授权」推到手机（**Bark / iPhone** 或 **PushPlus / 微信**），**应用不用开着也能收到**。
 - 🧠 **记忆可视化** ✅ — 统一面板查看 / 编辑全局 + 项目级记忆：auto-memory 按 frontmatter 自动分类成卡片、`[[name]]` 渲染成**力导向关系图**、Markdown 渲染全局 `CLAUDE.md` 与项目 `MEMORY.md`，支持**编辑回写 + 删除（带回收站，可还原）+ 空目录清理**。
-- 🧩 **技能管理** ✅ — 可视化浏览 `~/.claude/skills/`：卡片查看 SKILL.md、展开看**文件结构树**（含 references）、**标签管理 + 筛选 + 搜索**、一键在资源管理器打开 skill 目录。
+- 🧩 **技能管理** ✅ — 可视化浏览 `~/.claude/skills/`（含插件包里的 skill）：卡片查看 SKILL.md、展开看**文件结构树**（含 references）、**标签管理 + 筛选 + 搜索**、一键在资源管理器打开 skill 目录。也能看项目专属 skill（`.claude/skills` 与 Antigravity 的 `.agents/skills`）。同时用 **Google Antigravity** 的话，可切到 Antigravity 视角：按它的加载规则算出实际加载哪些 skill，标出「两边共用 / 仅 Claude / Antigravity 独有」，并指出被 `skills.json` 排除或 frontmatter 不合法而被跳过的 skill。
 - 💰 **用量计费** ✅ — 统计每个会话的 token 消耗与**等效 API 费用**（按费用高→低排序 + 总计 + 按模型分布），并提供**日 / 周 / 月速览**。费率内置、离线可用；缓存写入按 1h(2×)/5m(1.25×) 分别计价，更贴近真实。
 - 🚀 **Claude 启动器** ✅ — 记录最近用过的工作目录，双击即在该目录开新会话，可选「启动前注入代理等环境变量」。
 - ⏰ **定时开窗** ✅ — 按你的作息**定时自动开启 Claude 的 5 小时使用窗口**（窗口从第一条消息起算，到点跑一次 `claude -p` 发条极简消息开窗）。触发时间点**自定义、数量不限**（时间 + 每天 / 工作日 / 自选星期），配可选**开机自启**（自启隐藏到托盘后台跑）保证到点 app 在线。
@@ -114,7 +114,7 @@ npm run tauri build      # 免安装 exe: src-tauri/target/release/ClaudeDeck.ex
 
 - [x] 手机推送 GUI 一键安装 / 卸载（应用内填 Bark key，自动写脚本 + settings.json）
 - [x] 记忆可视化面板（分类卡片 + 力导向关系图 + Markdown 渲染 + 编辑回写 + 删除/回收站 + 空目录清理）
-- [x] 技能管理（SKILL.md 查看 + 文件结构树 + 标签管理/筛选/搜索 + 打开目录）
+- [x] 技能管理（SKILL.md 查看 + 文件结构树 + 标签管理/筛选/搜索 + 打开目录 + Antigravity 视角对照）
 - [x] 手机推送多渠道（Bark / 微信 PushPlus）选择
 - [x] 会话行展开看最近消息（+ 会话全文查看 / 全文检索 / 收藏夹 / 一键继续原会话）
 - [x] 在线自动更新（`tauri-plugin-updater`，签名验证一键升级，安装版可用）

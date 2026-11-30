@@ -1302,6 +1302,66 @@ button.skill-scope-chip,
   white-space: nowrap;
 }
 
+/* ---- Antigravity 视角：总览 / 配置提醒 / 三态标记 ---- */
+.skill-agy-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.skill-agy-summary {
+  font-size: 13px;
+  color: var(--text);
+}
+.skill-agy-summary b {
+  color: var(--green);
+}
+.skill-agy-warn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--amber);
+}
+.skill-agy-badge {
+  font-size: 10px;
+  border-radius: 999px;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+.skill-agy-badge.shared {
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+}
+.skill-agy-badge.claude_only {
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+}
+.skill-agy-badge.agy_only {
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 14%, transparent);
+}
+.skill-card.agy-shared {
+  border-left-color: var(--green);
+}
+.skill-card.agy-claude_only {
+  border-left-color: var(--amber);
+}
+.skill-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 6px;
+  padding-left: 8px;
+  border-left: 2px solid var(--amber);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dim);
+}
+.skill-hint svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+
 .skill-desc {
   margin-top: 6px;
   font-size: 12px;
@@ -3865,6 +3925,15 @@ button.skill-scope-chip,
 }
 .skill-list .skill-card:not(.open) .skill-tags {
   margin-top: 4px;
+}
+.skill-list .skill-card:not(.open) .skill-hint {
+  margin-top: 4px;
+}
+.skill-list .skill-card:not(.open) .skill-hint span {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ── 用量计费：费率表按钮 + 只读弹层 ── */

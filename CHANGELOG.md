@@ -5,6 +5,28 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.12.13] - 2026-11-30
+
+### 新增
+- **技能页新增 Antigravity 视角**：同时用 Google Antigravity（Gemini 编程工具）的话，「技能来源」多一个 Antigravity 选项（本机检测到 `~/.gemini` 才显示）。按 Antigravity 自带说明里的加载规则，算出它实际会加载哪些 skill，并和 Claude 的个人 skill 对照：
+  - **三种标记**：两边共用、仅 Claude、Antigravity 独有，可按这三类筛选；「仅 Claude」排最前，内置 skill 排最后。
+  - **说明为什么没加载**：被 `~/.gemini/config/skills.json` 的 `exclude` 排除（写明是哪条规则）、frontmatter 不合法或缺 `name` / `description`（Antigravity 会整个跳过）、同名被更高优先级的覆盖、`skills.json` 根本没指向它所在的目录。
+  - **配置提醒**：`skills.json` 里用 `~/` 开头的路径（本机实测 Antigravity 不展开 `~`，扫不到）、相对路径、指向不存在的目录、不是合法 JSON，都会在顶部提示。
+  - 来源覆盖全局 `~/.gemini/config/skills/`、已启用插件里的 skill、Antigravity 内置 skill、`skills.json` 声明的目录；插件是否启用按 `config.json` 优先、`plugin.json` 兜底。只读，不改 `~/.gemini` 下任何文件。
+- **个人技能补上插件包里的 skill**：`~/.claude/skills` 下套了一层的插件包（如 `doc-management/skills/*`、`toolbox/skills/*`）以前完全不显示，现在列出来，名字记成 `包名:skill名`（与 Claude Code 里的调用写法一致），带「插件包」标签，可打标签、写备注，不能单独删除。
+- **项目技能加上 Antigravity 的 `.agents/skills`**：项目作用域同时列 `.claude/skills` 和 `.agents/skills`（以及 `.agent`、`_agents`、`_agent`），后者标「Antigravity」，frontmatter 有问题的会注明 Antigravity 会跳过。
+
+### 修复
+- **多行描述显示成「>」**：SKILL.md 的 `description` 用 `>` 或 `|` 写多行时，卡片上只显示一个符号。frontmatter 改为按 YAML 正式解析，多行描述正常显示；YAML 不合法时退回逐行解析，照样有标题和描述。
+- 回收站条目的说明文字去掉间隔点「·」。
+
+### 内部
+- 读取 SKILL.md、文件结构、打开目录三个命令改为按 skill 目录定位（`read_skill_at` / `list_skill_files_at` / `open_skill_dir_at`），并校验目录必须在已知 skill 来源下（个人 skills、`~/.gemini`、已添加的项目、`skills.json` 声明的目录），取代原来按名字 + 项目目录拼路径的 `read_skill` / `list_skill_files` / `open_skill_dir`。不同来源可能有同名 skill，界面的展开状态和内容缓存也改按目录记。
+- 新依赖：`yaml-rust2`（解析 frontmatter）、`regex`（`skills.json` 的排除规则是正则，原已是间接依赖）。
+- 关键改动：`src-tauri/src/agy.rs`（新）、`src-tauri/src/lib.rs`（`SkillInfo` 加 `origin` / `agy` / `hint`，`parse_skill_meta` / `collect_skills` / `list_project_skills`，新命令 `list_agy_skills` / `agy_installed`）、`src/SkillView.tsx`、`src/App.css`。
+
+> 验证：`cargo test --lib` 22/22 通过（新增 `agy_report_classifies_skills`：排除规则、不合法 YAML、多行描述、插件包、内置同名覆盖、`~/` 路径提醒）；`tsc --noEmit` 通过。新包真机：Antigravity 视角加载 67 个（两边共用 51、内置 16），仅 Claude 5 个（4 个被 `skills.json` 排除、`mailuo-dirmap` 因 YAML 不合法被跳过），与独立用 PyYAML 校验全部 frontmatter 的结果一致；个人视图 49→56 个（补上插件包 7 个）；未登记目录的读取请求被拒；深浅两套主题截图检查过。
+
 ## [0.12.12] - 2026-11-08
 
 ### 修复

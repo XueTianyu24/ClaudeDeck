@@ -18,6 +18,7 @@ use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_autostart::ManagerExt;
 
 mod aumid;
+mod agy;
 mod usage;
 
 /// busy 会话超过这个空闲时长（毫秒）判为疑似卡死。RESEARCH §3 初值。
@@ -1649,6 +1650,16 @@ struct SkillInfo {
     tags: Vec<String>,
     /// 用户备注（来自独立备注文件，方便查找）
     note: Option<String>,
+    /// 来源标注：None = 个人顶层 / 项目 .claude/skills；否则是插件包名、
+    /// "Antigravity"（项目 .agents/skills）、"内置" 等，前端显示成小标签
+    origin: Option<String>,
+    /// 仅 Antigravity 作用域填：shared（两边共用）/ claude_only / agy_only
+    agy: Option<String>,
+    /// 附加说明：为什么只有 Claude 能用、frontmatter 有什么问题等
+    hint: Option<String>,
+    /// frontmatter 的问题（None = 合法且 name、description 齐全）。Antigravity 会跳过有问题的
+    #[serde(skip)]
+    fm_problem: Option<String>,
 }
 
 fn skills_dir() -> Option<PathBuf> {
@@ -1679,27 +1690,82 @@ fn read_all_skill_notes() -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
-/// 解析 SKILL.md frontmatter 的 name / description（顶层平铺，单行）。
-fn parse_skill_meta(content: &str) -> (Option<String>, Option<String>) {
+/// SKILL.md frontmatter 的解析结果。
+struct SkillMeta {
+    title: Option<String>,
+    description: Option<String>,
+    /// None = 合法 YAML 且 name、description 齐全
+    problem: Option<String>,
+}
+
+/// 取 SKILL.md 开头 `---` 与下一个 `---` 之间的 frontmatter 原文。
+fn skill_frontmatter(content: &str) -> Option<&str> {
+    let c = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let rest = c.strip_prefix("---")?;
+    let end = rest.find("\n---")?;
+    Some(&rest[..end])
+}
+
+/// 逐行宽松解析（只认单行 `name:` / `description:`），YAML 不合法时兜底用。
+fn parse_meta_loose(fm: &str) -> (Option<String>, Option<String>) {
     let mut name = None;
     let mut desc = None;
-    if let Some(stripped) = content.strip_prefix("---") {
-        if let Some(end) = stripped.find("\n---") {
-            for line in stripped[..end].lines() {
-                let t = line.trim();
-                if let Some(v) = t.strip_prefix("name:") {
-                    if name.is_none() {
-                        name = Some(unquote(v));
-                    }
-                } else if let Some(v) = t.strip_prefix("description:") {
-                    if desc.is_none() {
-                        desc = Some(unquote(v));
-                    }
-                }
-            }
+    for line in fm.lines() {
+        let t = line.trim();
+        if let Some(v) = t.strip_prefix("name:") {
+            name = name.or_else(|| Some(unquote(v)));
+        } else if let Some(v) = t.strip_prefix("description:") {
+            desc = desc.or_else(|| Some(unquote(v)));
         }
     }
     (name, desc)
+}
+
+/// 解析 SKILL.md 的 name / description。按严格 YAML 读（多行描述 `>` `|` 也能读对；
+/// Antigravity 也是这样读，不合法的整个跳过）；YAML 不合法时退回逐行宽松解析，
+/// 列表里照样有标题和描述，同时在 problem 里记下问题。
+fn parse_skill_meta(content: &str) -> SkillMeta {
+    let Some(fm) = skill_frontmatter(content) else {
+        return SkillMeta {
+            title: None,
+            description: None,
+            problem: Some("没有 frontmatter".into()),
+        };
+    };
+    match yaml_rust2::YamlLoader::load_from_str(fm) {
+        Ok(docs) => {
+            let doc = docs.into_iter().next();
+            let get = |k: &str| {
+                doc.as_ref()
+                    .and_then(|d| d[k].as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            };
+            let title = get("name");
+            let description = get("description");
+            let problem = match (&title, &description) {
+                (None, None) => Some("frontmatter 缺 name 和 description"),
+                (None, _) => Some("frontmatter 缺 name"),
+                (_, None) => Some("frontmatter 缺 description"),
+                _ => None,
+            };
+            SkillMeta {
+                title,
+                description,
+                problem: problem.map(String::from),
+            }
+        }
+        Err(_) => {
+            let (title, description) = parse_meta_loose(fm);
+            SkillMeta {
+                title,
+                description,
+                problem: Some(
+                    "frontmatter 不是合法 YAML（常见原因：描述里有没加引号的「冒号加空格」）".into(),
+                ),
+            }
+        }
+    }
 }
 
 /// 统计 skill 目录顶层文件数 + 是否有 references/ 子目录。
@@ -1733,24 +1799,53 @@ fn find_skill_md(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// 解析 skills 根目录：project_dir=None → 个人 `~/.claude/skills`；
-/// Some(项目目录) → `<项目>/.claude/skills`（校验项目目录存在）。
-fn resolve_skills_root(project_dir: Option<&str>) -> Result<PathBuf, String> {
-    match project_dir {
-        None => skills_dir().ok_or_else(|| "无法定位 ~/.claude/skills 目录".to_string()),
-        Some(pd) => {
-            let p = PathBuf::from(pd);
-            if !p.is_dir() {
-                return Err("项目目录不存在".into());
-            }
-            Ok(p.join(".claude").join("skills"))
-        }
-    }
+/// Antigravity 的项目级配置目录名（它从这些目录下找 `skills/`）。
+const AGY_PROJECT_DIRS: [&str; 4] = [".agents", ".agent", "_agents", "_agent"];
+
+/// 读一个 skill 目录生成 SkillInfo（没有 SKILL.md 返回 None）。
+fn skill_info_at(
+    path: &Path,
+    name: String,
+    origin: Option<String>,
+    tags: &HashMap<String, Vec<String>>,
+    notes: &HashMap<String, String>,
+) -> Option<SkillInfo> {
+    let skill_md = find_skill_md(path)?;
+    let content = fs::read_to_string(&skill_md).unwrap_or_default();
+    let meta = parse_skill_meta(&content);
+    let (file_count, has_references) = skill_file_stats(path);
+    Some(SkillInfo {
+        title: meta.title,
+        description: meta.description,
+        dir: path.to_string_lossy().to_string(),
+        file_count,
+        has_references,
+        mtime: file_mtime_ms(&skill_md),
+        created: file_ctime_ms(path),
+        tags: tags.get(&name).cloned().unwrap_or_default(),
+        note: notes.get(&name).cloned().filter(|s| !s.is_empty()),
+        name,
+        origin,
+        agy: None,
+        hint: None,
+        fm_problem: meta.problem,
+    })
 }
 
-/// 扫描某个 skills 根目录下的所有 skill（个人 / 项目共用）。root 不存在返回空。
+fn dir_name(p: &Path) -> String {
+    p.file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+/// 扫描某个 skills 根目录下的所有 skill（只往下一层）。root 不存在返回空。
+/// `bundles` = true 时，顶层没有 SKILL.md 但带 `skills/` 子目录的视为插件包
+/// （如 doc-management），把里面的 skill 也列出来，名字记成 `包名:skill名`
+/// （与 Claude Code 里调用插件 skill 的写法一致）。
 fn collect_skills(
     root: &Path,
+    bundles: bool,
+    origin: Option<&str>,
     tags: &HashMap<String, Vec<String>>,
     notes: &HashMap<String, String>,
 ) -> Vec<SkillInfo> {
@@ -1763,49 +1858,86 @@ fn collect_skills(
         if !path.is_dir() {
             continue; // 跳过散落的压缩包等非目录
         }
-        let Some(skill_md) = find_skill_md(&path) else {
-            continue; // 没有 SKILL.md 不算有效 skill
+        let name = dir_name(&path);
+        if let Some(info) = skill_info_at(&path, name.clone(), origin.map(String::from), tags, notes)
+        {
+            out.push(info);
+            continue;
+        }
+        if !bundles {
+            continue;
+        }
+        let Ok(sub) = fs::read_dir(path.join("skills")) else {
+            continue;
         };
-        let name = path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let content = fs::read_to_string(&skill_md).unwrap_or_default();
-        let (title, description) = parse_skill_meta(&content);
-        let (file_count, has_references) = skill_file_stats(&path);
-        let t = tags.get(&name).cloned().unwrap_or_default();
-        let note = notes.get(&name).cloned().filter(|s| !s.is_empty());
-        out.push(SkillInfo {
-            name,
-            title,
-            description,
-            dir: path.to_string_lossy().to_string(),
-            file_count,
-            has_references,
-            mtime: file_mtime_ms(&skill_md),
-            created: file_ctime_ms(&path),
-            tags: t,
-            note,
-        });
+        for e in sub.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                let full = format!("{name}:{}", dir_name(&p));
+                if let Some(info) = skill_info_at(&p, full, Some(name.clone()), tags, notes) {
+                    out.push(info);
+                }
+            }
+        }
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out
 }
 
-#[tauri::command]
-fn list_skills() -> Result<Vec<SkillInfo>, String> {
-    let dir = skills_dir().ok_or("无法定位 ~/.claude/skills 目录")?;
-    let tags = read_all_skill_tags();
-    let notes = read_all_skill_notes();
-    Ok(collect_skills(&dir, &tags, &notes))
+/// 个人 skill 全集（顶层 + 插件包里的），带标签和备注。
+fn personal_skills() -> Vec<SkillInfo> {
+    let Some(dir) = skills_dir() else {
+        return Vec::new();
+    };
+    collect_skills(&dir, true, None, &read_all_skill_tags(), &read_all_skill_notes())
 }
 
-/// 列出某项目 `<项目>/.claude/skills` 下的专属 skill（只读：不带标签/备注，
-/// 避免与个人 skill 按名共用标签库时串号）。
+#[tauri::command]
+fn list_skills() -> Result<Vec<SkillInfo>, String> {
+    skills_dir().ok_or("无法定位 ~/.claude/skills 目录")?;
+    Ok(personal_skills())
+}
+
+/// 列出某项目的专属 skill：`.claude/skills`（Claude 用）+ `.agents/skills` 等
+/// （Antigravity 用，标「Antigravity」）。只读：不带标签/备注，避免与个人 skill
+/// 按名共用标签库时串号。
 #[tauri::command]
 fn list_project_skills(project_dir: String) -> Result<Vec<SkillInfo>, String> {
-    let root = resolve_skills_root(Some(&project_dir))?;
-    Ok(collect_skills(&root, &HashMap::new(), &HashMap::new()))
+    let p = PathBuf::from(&project_dir);
+    if !p.is_dir() {
+        return Err("项目目录不存在".into());
+    }
+    let none = HashMap::new();
+    let nonotes = HashMap::new();
+    let mut out = collect_skills(&p.join(".claude").join("skills"), false, None, &none, &nonotes);
+    for d in AGY_PROJECT_DIRS {
+        for mut s in collect_skills(&p.join(d).join("skills"), false, Some("Antigravity"), &none, &nonotes)
+        {
+            if let Some(prob) = &s.fm_problem {
+                s.hint = Some(format!("Antigravity 会跳过它：{prob}"));
+            }
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
+/// 项目目录下是否有任一种专属 skill 目录（Claude 或 Antigravity）。
+fn project_has_skills(p: &Path) -> bool {
+    p.join(".claude").join("skills").is_dir()
+        || AGY_PROJECT_DIRS.iter().any(|d| p.join(d).join("skills").is_dir())
+}
+
+/// Antigravity 视角的 skill 报告（见 agy.rs）。
+#[tauri::command]
+fn list_agy_skills() -> agy::AgyReport {
+    agy::report()
+}
+
+/// 本机是否装过 Antigravity（有 `~/.gemini/antigravity` 或 `~/.gemini/config`）。
+#[tauri::command]
+fn agy_installed() -> bool {
+    agy::installed()
 }
 
 // ── 项目 skill 目录列表：%APPDATA%\ClaudeDeck\skill-projects.json ──────
@@ -1847,7 +1979,7 @@ fn skill_projects_view() -> Vec<SkillProject> {
                 .file_name()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_else(|| dir.clone());
-            let has_skills = p.join(".claude").join("skills").is_dir();
+            let has_skills = project_has_skills(&p);
             SkillProject {
                 dir,
                 label,
@@ -1894,12 +2026,37 @@ fn safe_skill_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 读某个 skill 的 SKILL.md 全文。project_dir 给定则读该项目的专属 skill。
+/// 规范化路径，用于判断「是否落在某个目录下」（解开 `..`、软链；失败退回原样）。
+fn canon(p: &Path) -> PathBuf {
+    fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// 校验前端传来的 skill 目录：必须落在已知的 skill 来源下（个人 skills、
+/// `~/.gemini`、已添加的项目、Antigravity skills.json 指向的目录），且含 SKILL.md。
+/// 不在这些地方的一律拒绝，防止借这几个命令读任意目录。
+fn checked_skill_dir(dir: &str) -> Result<PathBuf, String> {
+    let d = canon(Path::new(dir));
+    if find_skill_md(&d).is_none() {
+        return Err("skill 不存在".into());
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
+    roots.extend(skills_dir());
+    roots.extend(agy::gemini_dir());
+    roots.extend(load_skill_projects().into_iter().map(PathBuf::from));
+    roots.extend(agy::declared_dirs());
+    if roots.iter().any(|r| r.exists() && d.starts_with(canon(r))) {
+        // 校验用规范化路径，返回原路径：canonicalize 在 Windows 上带 `\\?\` 前缀，
+        // 资源管理器和界面显示都不认
+        Ok(PathBuf::from(dir))
+    } else {
+        Err("不在已知的 skill 来源目录下".into())
+    }
+}
+
+/// 读某个 skill 的 SKILL.md 全文（按 skill 目录定位）。
 #[tauri::command]
-fn read_skill(name: String, project_dir: Option<String>) -> Result<DocView, String> {
-    safe_skill_name(&name)?;
-    let root = resolve_skills_root(project_dir.as_deref())?;
-    let sdir = root.join(&name);
+fn read_skill_at(dir: String) -> Result<DocView, String> {
+    let sdir = checked_skill_dir(&dir)?;
     let p = find_skill_md(&sdir).unwrap_or_else(|| sdir.join("SKILL.md"));
     let exists = p.exists();
     let content = if exists {
@@ -1958,28 +2115,18 @@ fn collect_skill_tree(base: &Path, dir: &Path, out: &mut Vec<SkillFile>) {
 }
 
 /// 列出某 skill 目录的完整文件结构（树形，供展示其组织，不读内容）。
-/// project_dir 给定则列该项目专属 skill 的文件。
 #[tauri::command]
-fn list_skill_files(name: String, project_dir: Option<String>) -> Result<Vec<SkillFile>, String> {
-    safe_skill_name(&name)?;
-    let dir = resolve_skills_root(project_dir.as_deref())?.join(&name);
-    if !dir.exists() {
-        return Err("skill 不存在".into());
-    }
+fn list_skill_files_at(dir: String) -> Result<Vec<SkillFile>, String> {
+    let dir = checked_skill_dir(&dir)?;
     let mut out = Vec::new();
     collect_skill_tree(&dir, &dir, &mut out);
     Ok(out)
 }
 
 /// 在系统文件管理器中打开该 skill 目录（方便用户直接改文件）。
-/// project_dir 给定则打开该项目专属 skill 的目录。
 #[tauri::command]
-fn open_skill_dir(name: String, project_dir: Option<String>) -> Result<(), String> {
-    safe_skill_name(&name)?;
-    let dir = resolve_skills_root(project_dir.as_deref())?.join(&name);
-    if !dir.exists() {
-        return Err("目录不存在".into());
-    }
+fn open_skill_dir_at(dir: String) -> Result<(), String> {
+    let dir = checked_skill_dir(&dir)?;
     #[cfg(windows)]
     let r = Command::new("explorer").arg(&dir).spawn();
     #[cfg(target_os = "macos")]
@@ -2056,6 +2203,10 @@ struct SkillTrashMeta {
 #[tauri::command]
 fn delete_skill(name: String) -> Result<(), String> {
     safe_skill_name(&name)?;
+    if name.contains(':') {
+        // 插件包里的 skill（包名:skill名）属于整个包，单删会破坏包；Windows 上冒号还会被当成数据流名
+        return Err("插件包里的 skill 不能单独删除".into());
+    }
     let src = skills_dir()
         .ok_or("无法定位 ~/.claude/skills 目录")?
         .join(&name);
@@ -2069,7 +2220,9 @@ fn delete_skill(name: String) -> Result<(), String> {
     let dest = trash.join(&id);
     // 解析标题/描述用于回收站展示
     let content = fs::read_to_string(src.join("SKILL.md")).unwrap_or_default();
-    let (title, description) = parse_skill_meta(&content);
+    let SkillMeta {
+        title, description, ..
+    } = parse_skill_meta(&content);
     let tags = read_all_skill_tags().get(&name).cloned().unwrap_or_default();
     let note = read_all_skill_notes().get(&name).cloned();
     // 整目录迁入回收站（同卷 rename；跨卷失败则回退复制）
@@ -4170,12 +4323,14 @@ pub fn run() {
             delete_empty_memory_dir,
             list_skills,
             list_project_skills,
+            list_agy_skills,
+            agy_installed,
             skill_projects_list,
             skill_projects_add,
             skill_projects_remove,
-            read_skill,
-            list_skill_files,
-            open_skill_dir,
+            read_skill_at,
+            list_skill_files_at,
+            open_skill_dir_at,
             set_skill_tags,
             set_skill_note,
             delete_skill,

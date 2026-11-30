@@ -5,9 +5,12 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Info,
+  Rocket,
   StickyNote,
   Tag,
   Trash2,
+  TriangleAlert,
   User,
   X,
 } from "lucide-react";
@@ -27,7 +30,31 @@ type SkillInfo = {
   created: number;
   tags: string[];
   note: string | null;
+  // 来源标注：插件包名 / "Antigravity"（项目 .agents/skills）/ "内置" 等，null = 普通
+  origin: string | null;
+  // 仅 Antigravity 作用域：两边共用 / 仅 Claude / Antigravity 独有
+  agy: AgyStatus | null;
+  // 为什么仅 Claude 能用、frontmatter 有什么问题等
+  hint: string | null;
 };
+
+type AgyStatus = "shared" | "claude_only" | "agy_only";
+// 后端 list_agy_skills 返回
+type AgyReport = {
+  manifest: string | null;
+  loaded: number;
+  warnings: string[];
+  skills: SkillInfo[];
+};
+
+const AGY_LABEL: Record<AgyStatus, string> = {
+  shared: "两边共用",
+  claude_only: "仅 Claude",
+  agy_only: "Antigravity 独有",
+};
+
+// 作用域哨兵值：Antigravity 视角（其余非 null 值是项目目录）
+const AGY = "__agy__";
 
 type SkillTrashMeta = {
   id: string;
@@ -70,9 +97,13 @@ function fmtAgo(ms: number): string {
 
 export default function SkillView() {
   const [skills, setSkills] = useState<SkillInfo[]>([]);
-  // 作用域：null=个人（~/.claude/skills）；字符串=某项目目录（看其 .claude/skills）
+  // 作用域：null=个人（~/.claude/skills）；AGY=Antigravity 视角；其余=某项目目录
   const [activeProject, setActiveProject] = useState<string | null>(null);
   const [projects, setProjects] = useState<SkillProject[]>([]);
+  const [agyInstalled, setAgyInstalled] = useState(false);
+  const [agyMeta, setAgyMeta] = useState<Omit<AgyReport, "skills"> | null>(null);
+  const [agyFilter, setAgyFilter] = useState<AgyStatus | null>(null);
+  const isAgy = activeProject === AGY;
   const [err, setErr] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [filterTag, setFilterTag] = useState<string | null>(null);
@@ -94,36 +125,44 @@ export default function SkillView() {
     setPref("cd-skill-view", viewMode); // 真相在后端 ui-prefs.json，见 prefs.ts
   }, [viewMode]);
 
-  // 项目作用域为只读：不做标签 / 备注 / 删除 / 回收站（避免与个人 skill 按名串、
-  // 也避免误删别人项目里的文件）。需求是「查看该项目的专属 skill」。
+  // 项目 / Antigravity 作用域为只读：不做标签 / 备注 / 删除 / 回收站（避免与个人
+  // skill 按名串、也避免误删别处的文件）。需求是「查看」。
   const readonly = activeProject !== null;
 
   async function reload() {
     try {
-      const list = activeProject
-        ? await invoke<SkillInfo[]>("list_project_skills", {
-            projectDir: activeProject,
-          })
-        : await invoke<SkillInfo[]>("list_skills");
-      setSkills(list);
+      if (activeProject === AGY) {
+        const r = await invoke<AgyReport>("list_agy_skills");
+        const { skills: list, ...meta } = r;
+        setSkills(list);
+        setAgyMeta(meta);
+      } else {
+        const list = activeProject
+          ? await invoke<SkillInfo[]>("list_project_skills", {
+              projectDir: activeProject,
+            })
+          : await invoke<SkillInfo[]>("list_skills");
+        setSkills(list);
+      }
       setErr(null);
     } catch (e) {
       setErr(String(e));
     }
   }
 
-  // 载入已添加的项目目录列表（一次）
+  // 载入已添加的项目目录列表 + 是否装了 Antigravity（一次）
   useEffect(() => {
     invoke<SkillProject[]>("skill_projects_list").then(setProjects).catch(() => {});
+    invoke<boolean>("agy_installed").then(setAgyInstalled).catch(() => {});
   }, []);
 
-  // 作用域变化（含首次挂载）→ 清缓存 + 拉取该作用域的 skill。docMap/treeMap 按
-  // skill 名缓存，个人与项目可能重名，故切换时必须清掉，避免串内容。
+  // 作用域变化（含首次挂载）→ 清缓存 + 拉取该作用域的 skill。
   useEffect(() => {
     setExpanded(new Set());
     setDocMap({});
     setTreeMap({});
     setFilterTag(null);
+    setAgyFilter(null);
     setEditingTags(null);
     setEditingNote(null);
     reload();
@@ -134,7 +173,7 @@ export default function SkillView() {
     try {
       const dir = await openDialog({
         directory: true,
-        title: "选择项目目录（读取其 .claude/skills 下的专属技能）",
+        title: "选择项目目录（读取其 .claude/skills 和 .agents/skills 下的专属技能）",
       });
       if (!dir || typeof dir !== "string") return;
       const list = await invoke<SkillProject[]>("skill_projects_add", { dir });
@@ -179,15 +218,23 @@ export default function SkillView() {
     [tagCounts]
   );
 
+  // Antigravity 作用域下三种状态各多少个
+  const agyCounts = useMemo(() => {
+    const c: Record<AgyStatus, number> = { shared: 0, claude_only: 0, agy_only: 0 };
+    skills.forEach((s) => s.agy && c[s.agy]++);
+    return c;
+  }, [skills]);
+
   const filtered = useMemo(() => {
     const list = skills.filter((s) => {
       if (search) {
         const q = search.toLowerCase();
         const hay = `${s.title || ""} ${s.name} ${s.description || ""} ${
           s.note || ""
-        } ${s.tags.join(" ")}`.toLowerCase();
+        } ${s.tags.join(" ")} ${s.origin || ""} ${s.hint || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
+      if (isAgy) return !agyFilter || s.agy === agyFilter;
       if (filterTag === UNTAGGED) return s.tags.length === 0;
       if (filterTag) return s.tags.includes(filterTag);
       return true;
@@ -199,29 +246,34 @@ export default function SkillView() {
     else if (sortKey === "created_asc")
       list.sort((a, b) => a.created - b.created || byName(a, b));
     else list.sort(byName);
+    // Antigravity 视角：要处理的「仅 Claude」放最前，内置 skill 放最后（sort 稳定，组内保持上面的顺序）
+    if (isAgy) {
+      const rank: Record<AgyStatus, number> = { claude_only: 0, shared: 1, agy_only: 2 };
+      list.sort((a, b) => (a.agy ? rank[a.agy] : 3) - (b.agy ? rank[b.agy] : 3));
+    }
     return list;
-  }, [skills, search, filterTag, sortKey]);
+  }, [skills, search, filterTag, sortKey, isAgy, agyFilter]);
 
-  async function toggle(name: string) {
+  // 展开 / 内容缓存都按 skill 目录（dir）记：不同来源可能有同名 skill
+  async function toggle(dir: string) {
     setExpanded((s) => {
       const n = new Set(s);
-      if (n.has(name)) n.delete(name);
-      else n.add(name);
+      if (n.has(dir)) n.delete(dir);
+      else n.add(dir);
       return n;
     });
-    const projectDir = activeProject ?? undefined;
-    if (!docMap[name]) {
+    if (!docMap[dir]) {
       try {
-        const d = await invoke<DocView>("read_skill", { name, projectDir });
-        setDocMap((m) => ({ ...m, [name]: d }));
+        const d = await invoke<DocView>("read_skill_at", { dir });
+        setDocMap((m) => ({ ...m, [dir]: d }));
       } catch {
         /* ignore */
       }
     }
-    if (!treeMap[name]) {
+    if (!treeMap[dir]) {
       try {
-        const t = await invoke<SkillFile[]>("list_skill_files", { name, projectDir });
-        setTreeMap((m) => ({ ...m, [name]: t }));
+        const t = await invoke<SkillFile[]>("list_skill_files_at", { dir });
+        setTreeMap((m) => ({ ...m, [dir]: t }));
       } catch {
         /* ignore */
       }
@@ -240,9 +292,9 @@ export default function SkillView() {
     setNoteInput(s.note || "");
   }
 
-  async function openDir(name: string) {
+  async function openDir(dir: string) {
     try {
-      await invoke("open_skill_dir", { name, projectDir: activeProject ?? undefined });
+      await invoke("open_skill_dir_at", { dir });
     } catch (e) {
       setErr(String(e));
     }
@@ -348,6 +400,15 @@ export default function SkillView() {
       >
         <User size={12} /> 个人
       </button>
+      {agyInstalled && (
+        <button
+          className={`skill-scope-chip ${isAgy ? "active" : ""}`}
+          onClick={() => setActiveProject(AGY)}
+          title="Antigravity（Gemini）实际加载哪些 skill，和 Claude 对照"
+        >
+          <Rocket size={12} /> Antigravity
+        </button>
+      )}
       {projects.map((p) => (
         <span
           key={p.dir}
@@ -358,7 +419,11 @@ export default function SkillView() {
           <button
             className="skill-scope-pick"
             onClick={() => setActiveProject(p.dir)}
-            title={p.has_skills ? p.dir : `${p.dir}\n（未发现 .claude/skills）`}
+            title={
+              p.has_skills
+                ? p.dir
+                : `${p.dir}\n（未发现 .claude/skills 或 .agents/skills）`
+            }
           >
             {p.label}
             {!p.has_skills && <span className="skill-scope-none">无</span>}
@@ -377,6 +442,47 @@ export default function SkillView() {
       </button>
     </div>
   );
+
+  // Antigravity 作用域：一句话总览 + 配置问题 + 三态筛选
+  const agyPanel = isAgy && agyMeta && (
+    <div className="skill-agy-panel">
+      <div className="skill-agy-summary">
+        Antigravity 实际加载 <b>{agyMeta.loaded}</b> 个 skill：两边共用{" "}
+        {agyCounts.shared} 个，Antigravity 独有{" "}
+        {skills.filter((s) => s.agy === "agy_only" && !s.hint).length} 个。另有{" "}
+        {agyCounts.claude_only} 个只有 Claude 能用。
+      </div>
+      {agyMeta.warnings.map((w) => (
+        <div key={w} className="skill-agy-warn">
+          <TriangleAlert size={12} /> {w}
+        </div>
+      ))}
+      <div className="skill-filter">
+        <button
+          className={`skill-chip ${agyFilter === null ? "active" : ""}`}
+          onClick={() => setAgyFilter(null)}
+        >
+          全部 <span className="skill-chip-count">{skills.length}</span>
+        </button>
+        {(Object.keys(AGY_LABEL) as AgyStatus[]).map((k) => (
+          <button
+            key={k}
+            className={`skill-chip ${agyFilter === k ? "active" : ""}`}
+            onClick={() => setAgyFilter(k)}
+          >
+            {AGY_LABEL[k]} <span className="skill-chip-count">{agyCounts[k]}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
+  // 来源小标签：插件包里的写「插件包 X」，其余（内置 / 插件 X / Antigravity…）原样
+  function originLabel(s: SkillInfo): string | null {
+    if (!s.origin) return null;
+    const plain = s.agy === "agy_only" || (activeProject !== null && !isAgy);
+    return plain ? s.origin : `插件包 ${s.origin}`;
+  }
 
   if (err) return <div className="banner err">读取技能失败：{err}</div>;
 
@@ -413,7 +519,7 @@ export default function SkillView() {
                   <div className="trash-name">{t.title || t.name}</div>
                   <div className="trash-meta">
                     {t.name}
-                    {t.tags.length > 0 && ` · ${t.tags.join(", ")}`} ·{" "}
+                    {t.tags.length > 0 && `（${t.tags.join("、")}）`}，
                     {fmtAgo(t.deleted_at)}删除
                   </div>
                   {t.note && (
@@ -455,11 +561,14 @@ export default function SkillView() {
             </button>
           </div>
         )}
+        {agyPanel}
         <div className="empty">
           <p>未发现任何技能</p>
           <span>
-            {readonly
-              ? "该项目 .claude/skills 下没有带 SKILL.md 的技能目录"
+            {isAgy
+              ? "Antigravity 没有加载任何 skill，Claude 这边也没有个人 skill"
+              : readonly
+              ? "该项目 .claude/skills 和 .agents/skills 下都没有带 SKILL.md 的技能目录"
               : "~/.claude/skills/ 下没有带 SKILL.md 的技能目录"}
           </span>
         </div>
@@ -514,6 +623,8 @@ export default function SkillView() {
         )}
       </div>
 
+      {agyPanel}
+
       {!readonly && (
         <div className="skill-filter">
           <button
@@ -543,16 +654,29 @@ export default function SkillView() {
 
       <div className={viewMode === "list" ? "skill-list" : "skill-grid"}>
         {filtered.map((s) => {
-          const open = expanded.has(s.name);
+          const open = expanded.has(s.dir);
+          const origin = originLabel(s);
           return (
             <div
-              key={s.name}
-              className={`skill-card ${open ? "open" : ""}`}
-              onClick={() => toggle(s.name)}
+              key={s.dir}
+              className={`skill-card ${open ? "open" : ""} ${
+                s.agy ? `agy-${s.agy}` : ""
+              }`}
+              onClick={() => toggle(s.dir)}
             >
               <div className="skill-card-head">
                 <div className="skill-name">{s.title || s.name}</div>
                 <div className="skill-head-right">
+                  {s.agy && (
+                    <span className={`skill-agy-badge ${s.agy}`}>
+                      {AGY_LABEL[s.agy]}
+                    </span>
+                  )}
+                  {origin && (
+                    <span className="skill-badge" title="来源">
+                      {origin}
+                    </span>
+                  )}
                   {s.has_references && (
                     <span className="skill-badge" title="含 references 子目录">
                       📁 references
@@ -571,6 +695,13 @@ export default function SkillView() {
               <div className={`skill-desc ${open ? "full" : ""}`}>
                 {s.description || "（无描述）"}
               </div>
+
+              {s.hint && (
+                <div className="skill-hint">
+                  <Info size={12} />
+                  <span>{s.hint}</span>
+                </div>
+              )}
 
               {s.note && editingNote !== s.name && (
                 <div
@@ -622,12 +753,13 @@ export default function SkillView() {
                 )}
                 <button
                   className="skill-tag-edit"
-                  onClick={() => openDir(s.name)}
+                  onClick={() => openDir(s.dir)}
                   title="在文件管理器中打开此 skill 目录"
                 >
                   <FolderOpen size={11} /> 打开目录
                 </button>
-                {!readonly && (
+                {/* 插件包里的 skill 属于整个包，不单独删 */}
+                {!readonly && !s.origin && (
                   <button
                     className="skill-tag-edit danger"
                     onClick={() => deleteSkill(s)}
@@ -698,12 +830,12 @@ export default function SkillView() {
                 </div>
               )}
 
-              {open && treeMap[s.name] && treeMap[s.name].length > 1 && (
+              {open && treeMap[s.dir] && treeMap[s.dir].length > 1 && (
                 <div className="skill-tree" onClick={(e) => e.stopPropagation()}>
                   <div className="skill-section-label">
                     <FolderOpen size={12} /> 文件结构
                   </div>
-                  {treeMap[s.name].map((f) => {
+                  {treeMap[s.dir].map((f) => {
                     const depth = f.path.split("/").length - 1;
                     const base = f.path.split("/").pop() || f.path;
                     return (
@@ -731,12 +863,12 @@ export default function SkillView() {
                 </div>
               )}
 
-              {open && docMap[s.name]?.exists && (
+              {open && docMap[s.dir]?.exists && (
                 <div className="skill-body" onClick={(e) => e.stopPropagation()}>
                   <div className="skill-section-label">
                     <FileText size={12} /> SKILL.md
                   </div>
-                  <Markdown>{docMap[s.name].content}</Markdown>
+                  <Markdown>{docMap[s.dir].content}</Markdown>
                 </div>
               )}
             </div>

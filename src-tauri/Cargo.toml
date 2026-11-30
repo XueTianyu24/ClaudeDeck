@@ -1,6 +1,6 @@
 [package]
 name = "claudedeck"
-version = "0.12.12"
+version = "0.12.13"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -37,6 +37,8 @@ tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+yaml-rust2 = "0.13.2"
+regex = "1"
 
 # 免安装 / dev 场景注册 AppUserModelID，让 toast 通知来源显示 ClaudeDeck 而非 PowerShell
 [target.'cfg(windows)'.dependencies]
